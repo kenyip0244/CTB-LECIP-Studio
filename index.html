@@ -1746,7 +1746,7 @@ function renderMainList() {
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-[13px] font-black text-slate-900 truncate">${esc(fn)}</span>
-              ${(window.CTB_TTS_BRIDGE?.renderAutoGenBadge({ fileName: fn, isAutoGen: r?.isAutoGen, source: r?.source, remark: r?.remark || r?.note }) || ((r?.source === "pc_tts_generator" || /^AUTOGEN_/i.test(fn)) ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-[#0052CC] text-[10px] font-black shrink-0">TTS 生成</span>` : ""))}
+              ${(window.CTB_TTS_BRIDGE?.renderAutoGenBadge({ fileName: fn, isAutoGen: (typeof r !== "undefined" ? r : null)?.isAutoGen, source: (typeof r !== "undefined" ? r : null)?.source, remark: (typeof r !== "undefined" ? r : null)?.remark || (typeof r !== "undefined" ? r : null)?.note }) || (((typeof r !== "undefined" ? r : null)?.source === "pc_tts_generator" || /^AUTOGEN_/i.test(fn)) ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-[#0052CC] text-[10px] font-black shrink-0">TTS 生成</span>` : ""))}
               ${peer ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-black shrink-0">${esc(peer.name)} 編輯中</span>` : ''}
             </div>
             ${activeNav === 'processed' ? `<div class="flex flex-wrap items-center gap-1.5">${stopBadges}${moreStops}${routeTag}${tripTag}${byTag}</div>` : ''}
@@ -1888,7 +1888,7 @@ function renderMainList() {
             <div class="flex items-center gap-1.5 min-w-0">
               ${badge}
               <span class="text-[13px] font-black text-slate-900 truncate">${esc(fn)}</span>
-              ${(window.CTB_TTS_BRIDGE?.renderAutoGenBadge({ fileName: fn, isAutoGen: r?.isAutoGen, source: r?.source, remark: r?.remark || r?.note }) || ((r?.source === "pc_tts_generator" || /^AUTOGEN_/i.test(fn)) ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-[#0052CC] text-[10px] font-black shrink-0">TTS 生成</span>` : ""))}
+              ${(window.CTB_TTS_BRIDGE?.renderAutoGenBadge({ fileName: fn, isAutoGen: (typeof r !== "undefined" ? r : null)?.isAutoGen, source: (typeof r !== "undefined" ? r : null)?.source, remark: (typeof r !== "undefined" ? r : null)?.remark || (typeof r !== "undefined" ? r : null)?.note }) || (((typeof r !== "undefined" ? r : null)?.source === "pc_tts_generator" || /^AUTOGEN_/i.test(fn)) ? `<span class="px-1.5 py-0.5 rounded bg-blue-100 text-[#0052CC] text-[10px] font-black shrink-0">TTS 生成</span>` : ""))}
             </div>
             <div class="text-[11px] font-semibold text-slate-500 truncate">${esc(summary)}${s.note ? `・${esc(s.note)}` : ''}</div>
           </div>
