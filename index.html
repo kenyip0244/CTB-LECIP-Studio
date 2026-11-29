@@ -6601,7 +6601,7 @@ boot();
       try {
         if (!selectedSpecialPath) return ret;
         const sp = ensureSpecialBroadcast(selectedSpecialPath);
-        if (sp.kind !== 'location') return ret;
+        if (sp.kind !== 'location' && sp.kind !== 'random_all') return ret;
 
         const body = document.getElementById('inspectorBody');
         const exSearch = document.getElementById('spExRouteSearch');
@@ -6617,7 +6617,7 @@ boot();
 
         // 1A. 在座標輸入框上方加入「喺地圖上揀選地點」按鈕
         const pasteInp = document.getElementById('spCoordPaste');
-        if (pasteInp && !document.getElementById('btnOpenMapFromSpecial')) {
+        if (sp.kind === 'location' && pasteInp && !document.getElementById('btnOpenMapFromSpecial')) {
           const mapBtn = document.createElement('button');
           mapBtn.id = 'btnOpenMapFromSpecial';
           mapBtn.type = 'button';
