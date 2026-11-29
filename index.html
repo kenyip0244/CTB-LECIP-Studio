@@ -6594,9 +6594,9 @@ boot();
   }
 
   // Hook 1: 升級「特別廣播 → 指定地點」支援「全線 / 只適用指定路線 / 排除指定路線」＋「開地圖揀位」
-  if (typeof window.renderSpecialInspector === 'function' && !window.renderSpecialInspector._locScopePatched) {
-    const origSpec = window.renderSpecialInspector;
-    window.renderSpecialInspector = function (...args) {
+  if (typeof renderSpecialInspector === 'function' && !renderSpecialInspector._locScopePatched) {
+    const origSpec = renderSpecialInspector;
+    renderSpecialInspector = function (...args) {
       const ret = origSpec.apply(this, args);
       try {
         if (!selectedSpecialPath) return ret;
@@ -6604,7 +6604,7 @@ boot();
         if (sp.kind !== 'location' && sp.kind !== 'random_all') return ret;
 
         const body = document.getElementById('inspectorBody');
-        const exSearch = document.getElementById('spExRouteSearch');
+        const exSearch = document.getElementById('spExRouteSearch') || body.querySelector('input[placeholder*="不適用路線"]');
         if (!body || !exSearch) return ret;
 
         const commitSp = (rerender = true) => {
@@ -6741,13 +6741,13 @@ boot();
       } catch (_) {}
       return ret;
     };
-    window.renderSpecialInspector._locScopePatched = true;
+    renderSpecialInspector._locScopePatched = true;
   }
 
   // Hook 2: 在「路線班次」檢視器加入「路線地點廣播卡片 + 開地圖加插地點廣播」
-  if (typeof window.renderTripInspector === 'function' && !window.renderTripInspector._locMapPatched) {
-    const origTrip = window.renderTripInspector;
-    window.renderTripInspector = function (...args) {
+  if (typeof renderTripInspector === 'function' && !renderTripInspector._locMapPatched) {
+    const origTrip = renderTripInspector;
+    renderTripInspector = function (...args) {
       const ret = origTrip.apply(this, args);
       try {
         if (!selectedTripKey) return ret;
@@ -6822,7 +6822,7 @@ boot();
       } catch (_) {}
       return ret;
     };
-    window.renderTripInspector._locMapPatched = true;
+    renderTripInspector._locMapPatched = true;
   }
 })();
 // === LOCATION BROADCAST ROUTE SCOPE & MAP PICKER END ===
