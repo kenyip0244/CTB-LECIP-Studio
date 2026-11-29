@@ -84,6 +84,8 @@
       input[type="text"], input[type="password"], select { font-size: 16px !important; }
     }
   </style>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body class="h-[100dvh] flex flex-col overflow-hidden">
 
@@ -1874,7 +1876,7 @@ function renderMainList() {
       } else if (k === 'location') {
         badge = `<span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-black">指定地點</span>`;
         const coordTxt = (s.lat != null && s.lng != null) ? `${Number(s.lat).toFixed(4)}, ${Number(s.lng).toFixed(4)} (${s.radiusM || 80}m)` : '未設座標';
-        const exTxt = (s.excludeRoutes || []).length ? `・不適用 ${s.excludeRoutes.slice(0, 4).join('/')}` : '・全線適用';
+        const exTxt = s.routeMode === 'specific' ? `・只適用 ${(s.routes || []).slice(0, 4).join('/') || '未選路線'}` : ((s.excludeRoutes || []).length ? `・不適用 ${s.excludeRoutes.slice(0, 4).join('/')}` : '・全線適用');
         summary = `${s.locationName || coordTxt}${exTxt}`;
       } else {
         badge = `<span class="px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-black">全線隨機 (每5分鐘)</span>`;
@@ -6220,7 +6222,611 @@ boot();
 })();
 // === REAL RECORDING PRIORITY OVER TTS END ===
 </script>
-  <script src="tts-bridge.js"></script>
+  <script src="tts-bridge.js">
+// === LOCATION BROADCAST ROUTE SCOPE & MAP PICKER START ===
+(function initLocationRouteScopeAndMap() {
+  if (window._locMapFeatureInit) return;
+  window._locMapFeatureInit = true;
+
+  let mapInstance = null;
+  let routeLayerGroup = null;
+  let existingLocGroup = null;
+  let activePin = null;
+  let activeCircle = null;
+
+  let mapCtx = {
+    mode: 'trip',        // 'trip' | 'special'
+    trip: null,
+    audioPath: '',
+    lat: null,
+    lng: null,
+    radiusM: 80,
+    scope: 'route',      // 'route' | 'trip' | 'all'
+    locationName: ''
+  };
+
+  function getLocRouteMode(sp) {
+    if (!sp) return 'all';
+    if (sp.routeMode === 'specific') return 'specific';
+    if (sp.routeMode === 'exclude' || (Array.isArray(sp.excludeRoutes) && sp.excludeRoutes.length > 0)) return 'exclude';
+    return 'all';
+  }
+
+  function ensureMapModalDom() {
+    if (document.getElementById('tripLocMapModal')) return;
+    const modal = document.createElement('div');
+    modal.id = 'tripLocMapModal';
+    modal.className = 'hidden fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4';
+    modal.innerHTML = `
+      <div class="w-full max-w-5xl h-[92dvh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-4 py-3 bg-[#0B1622] text-white flex items-center justify-between gap-2 shrink-0">
+          <div class="min-w-0">
+            <h2 id="locMapModalTitle" class="text-sm font-black truncate">路線走線地圖 — 加插地點廣播</h2>
+            <p id="locMapModalSub" class="text-[11px] text-slate-300 truncate">點擊地圖任何位置放置觸發點，藍線為該班次車站走線</p>
+          </div>
+          <button id="btnCloseLocMapModal" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-black shrink-0">✕</button>
+        </div>
+
+        <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          <!-- 左側／上方：Leaflet 互動地圖 -->
+          <div class="relative flex-1 min-h-[260px] lg:min-h-0 bg-slate-100">
+            <div id="tripLocMapCanvas" class="w-full h-full z-10"></div>
+            <div class="absolute top-2.5 left-12 z-[400] bg-white/95 backdrop-blur px-2.5 py-1.5 rounded-xl border border-slate-300 shadow text-[11px] font-bold text-slate-800 pointer-events-none">
+              點地圖放置紅針・藍點為車站・橙圈為現有地點廣播
+            </div>
+          </div>
+
+          <!-- 右側／下方：地點廣播設定表單 -->
+          <div class="w-full lg:w-[370px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 bg-[#F8FAFC] flex flex-col max-h-[50dvh] lg:max-h-none">
+            <div class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+              <div class="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-black text-slate-800">觸發座標與半徑</span>
+                  <span id="locMapCoordBadge" class="font-mono text-[11px] font-bold text-[#0052CC]">請點擊地圖選位</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <input id="locMapNameInp" type="text" placeholder="地點名稱（如：紅隧入口、青馬大橋）" class="flex-1 min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 font-bold focus:bg-white focus:border-[#0052CC]" />
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-bold text-slate-600">半徑(米)：</span>
+                  <input id="locMapRadInp" type="number" min="15" max="1500" step="5" value="80" class="w-20 min-h-[34px] px-2 py-1 rounded-lg bg-white border border-slate-300 font-black text-center" />
+                  <button type="button" data-map-rad="50" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold">50m</button>
+                  <button type="button" data-map-rad="80" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold">80m</button>
+                  <button type="button" data-map-rad="150" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold">150m</button>
+                </div>
+              </div>
+
+              <!-- 適用範圍（只在班次模式顯示） -->
+              <div id="locMapScopeBox" class="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                <div class="font-black text-slate-800">適用範圍</div>
+                <div class="grid grid-cols-3 gap-1.5 font-bold text-[11px]">
+                  <button type="button" data-map-scope="route" class="loc-scope-btn min-h-[36px] px-2 rounded-lg border bg-[#0052CC] text-white border-[#0052CC]">只適用此路線</button>
+                  <button type="button" data-map-scope="trip" class="loc-scope-btn min-h-[36px] px-2 rounded-lg border bg-slate-50 text-slate-700 border-slate-200">只適用此班次</button>
+                  <button type="button" data-map-scope="all" class="loc-scope-btn min-h-[36px] px-2 rounded-lg border bg-slate-50 text-slate-700 border-slate-200">全線適用</button>
+                </div>
+              </div>
+
+              <!-- 揀選音檔（只在班次模式顯示） -->
+              <div id="locMapAudioBox" class="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-black text-slate-800">選擇廣播音檔 *</span>
+                  <span id="locMapChosenAudio" class="text-[11px] font-bold text-emerald-700 truncate max-w-[180px]">未選擇</span>
+                </div>
+                <input id="locMapAudioSearch" type="text" placeholder="搜尋音檔名（如 扶手、安全帶、隧道）..." class="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 font-bold focus:bg-white focus:border-[#0052CC]" />
+                <div id="locMapAudioList" class="max-h-40 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white"></div>
+              </div>
+            </div>
+
+            <div class="p-3 bg-white border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+              <button id="btnCancelLocMap" type="button" class="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">關閉</button>
+              <button id="btnConfirmLocMap" type="button" class="min-h-[40px] px-4 rounded-xl bg-[#0B875B] hover:bg-[#096E4A] text-white text-xs font-black">儲存地點廣播</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    const close = () => modal.classList.add('hidden');
+    document.getElementById('btnCloseLocMapModal').onclick = close;
+    document.getElementById('btnCancelLocMap').onclick = close;
+
+    modal.querySelectorAll('[data-map-rad]').forEach(b => {
+      b.onclick = () => {
+        const v = Number(b.dataset.mapRad) || 80;
+        mapCtx.radiusM = v;
+        document.getElementById('locMapRadInp').value = String(v);
+        if (activeCircle) activeCircle.setRadius(v);
+      };
+    });
+    document.getElementById('locMapRadInp').oninput = (e) => {
+      const v = Math.max(15, Number(e.target.value) || 80);
+      mapCtx.radiusM = v;
+      if (activeCircle) activeCircle.setRadius(v);
+    };
+
+    const syncScopeBtns = () => {
+      modal.querySelectorAll('.loc-scope-btn').forEach(b => {
+        const on = b.dataset.mapScope === mapCtx.scope;
+        b.className = `loc-scope-btn min-h-[36px] px-2 rounded-lg border ${on ? 'bg-[#0052CC] text-white border-[#0052CC]' : 'bg-slate-50 text-slate-700 border-slate-200'}`;
+      });
+    };
+    modal.querySelectorAll('.loc-scope-btn').forEach(b => {
+      b.onclick = () => { mapCtx.scope = b.dataset.mapScope; syncScopeBtns(); };
+    });
+    modal._syncScopeBtns = syncScopeBtns;
+
+    const renderMapAudioList = () => {
+      const q = (document.getElementById('locMapAudioSearch').value || '').trim().toLowerCase();
+      const box = document.getElementById('locMapAudioList');
+      const pool = (audioManifest || []).filter(p => !studioDb.ignored?.[p] && (!q || p.toLowerCase().includes(q)));
+      // 優先把 announcements 資料夾同已有特別廣播的音檔排前面
+      pool.sort((a, b) => {
+        const aAnn = (a.toLowerCase().includes('announcement') || studioDb.specialBroadcasts?.[a]) ? 0 : 1;
+        const bAnn = (b.toLowerCase().includes('announcement') || studioDb.specialBroadcasts?.[b]) ? 0 : 1;
+        return aAnn - bAnn || a.localeCompare(b);
+      });
+      const hits = pool.slice(0, 40);
+      box.innerHTML = hits.length ? hits.map(p => {
+        const fn = p.split('/').pop();
+        const picked = mapCtx.audioPath === p;
+        return `<div class="px-2.5 py-1.5 flex items-center justify-between gap-1.5 ${picked ? 'bg-emerald-50' : 'hover:bg-slate-50'}">
+          <button type="button" data-pick-map-audio="${esc(p)}" class="flex-1 min-w-0 text-left">
+            <div class="font-black text-slate-900 truncate">${esc(fn)}</div>
+            <div class="text-[10px] text-slate-400 truncate">${esc(p)}</div>
+          </button>
+          <button type="button" data-play-map-audio="${esc(p)}" class="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-bold shrink-0">試聽</button>
+        </div>`;
+      }).join('') : `<div class="p-3 text-center text-slate-400">找不到符合的音檔</div>`;
+
+      box.querySelectorAll('[data-pick-map-audio]').forEach(b => {
+        b.onclick = () => {
+          mapCtx.audioPath = b.dataset.pickMapAudio;
+          document.getElementById('locMapChosenAudio').textContent = mapCtx.audioPath.split('/').pop();
+          renderMapAudioList();
+        };
+      });
+      box.querySelectorAll('[data-play-map-audio]').forEach(b => {
+        b.onclick = (e) => { e.stopPropagation(); togglePlayAudio(b.dataset.playMapAudio); };
+      });
+    };
+    document.getElementById('locMapAudioSearch').oninput = renderMapAudioList;
+    modal._renderMapAudioList = renderMapAudioList;
+
+    document.getElementById('btnConfirmLocMap').onclick = () => {
+      if (mapCtx.lat == null || mapCtx.lng == null) {
+        showToast('請先喺地圖上點選觸發地點！');
+        return;
+      }
+      const locName = (document.getElementById('locMapNameInp').value || '').trim();
+      const rad = Math.max(15, Math.round(Number(document.getElementById('locMapRadInp').value) || 80));
+
+      if (mapCtx.mode === 'special' && selectedSpecialPath) {
+        const sp = ensureSpecialBroadcast(selectedSpecialPath, 'location');
+        sp.kind = 'location';
+        sp.lat = Number(mapCtx.lat.toFixed(6));
+        sp.lng = Number(mapCtx.lng.toFixed(6));
+        sp.radiusM = rad;
+        if (locName) sp.locationName = locName;
+        sp.updatedAt = new Date().toISOString();
+        sp.updatedBy = getMyName();
+        syncAtomicRecord('specialBroadcasts', selectedSpecialPath, sp);
+        close();
+        renderMainList();
+        renderSpecialInspector();
+        showToast(`已更新地點座標：${sp.locationName || `${sp.lat}, ${sp.lng}`}`);
+        return;
+      }
+
+      if (!mapCtx.audioPath) {
+        showToast('請先選擇要播放的廣播音檔！');
+        return;
+      }
+      const rec = ensureSpecialBroadcast(mapCtx.audioPath, 'location');
+      rec.kind = 'location';
+      rec.locationName = locName || `${mapCtx.trip?.routeId || ''} 路線地點`.trim();
+      rec.lat = Number(mapCtx.lat.toFixed(6));
+      rec.lng = Number(mapCtx.lng.toFixed(6));
+      rec.radiusM = rad;
+
+      if (mapCtx.scope === 'route' && mapCtx.trip?.routeId) {
+        rec.routeMode = 'specific';
+        if (!rec.routes.includes(mapCtx.trip.routeId)) rec.routes.push(mapCtx.trip.routeId);
+        rec.tripMode = 'all';
+        rec.tripNames = [];
+        rec.excludeRoutes = [];
+      } else if (mapCtx.scope === 'trip' && mapCtx.trip) {
+        rec.routeMode = 'specific';
+        if (mapCtx.trip.routeId && !rec.routes.includes(mapCtx.trip.routeId)) rec.routes.push(mapCtx.trip.routeId);
+        rec.tripMode = 'specific';
+        if (!rec.tripNames.includes(mapCtx.trip.name)) rec.tripNames.push(mapCtx.trip.name);
+        rec.excludeRoutes = [];
+      } else {
+        rec.routeMode = 'all';
+        rec.routes = [];
+        rec.tripMode = 'all';
+        rec.tripNames = [];
+      }
+      rec.updatedAt = new Date().toISOString();
+      rec.updatedBy = getMyName();
+      syncAtomicRecord('specialBroadcasts', mapCtx.audioPath, rec);
+
+      close();
+      renderMainList();
+      if (selectedTripKey) renderTripInspector();
+      showToast(`已加入地點廣播：${rec.locationName}（${rad}m）`);
+    };
+  }
+
+  function placeActivePin(lat, lng) {
+    if (!mapInstance) return;
+    mapCtx.lat = lat;
+    mapCtx.lng = lng;
+    document.getElementById('locMapCoordBadge').textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    if (activePin) {
+      activePin.setLatLng([lat, lng]);
+      activeCircle.setLatLng([lat, lng]).setRadius(mapCtx.radiusM);
+    } else {
+      activePin = L.marker([lat, lng], { draggable: true }).addTo(mapInstance);
+      activeCircle = L.circle([lat, lng], {
+        radius: mapCtx.radiusM,
+        color: '#D0302F',
+        fillColor: '#D0302F',
+        fillOpacity: 0.22,
+        weight: 2
+      }).addTo(mapInstance);
+      activePin.on('dragend', () => {
+        const p = activePin.getLatLng();
+        placeActivePin(p.lat, p.lng);
+      });
+    }
+  }
+
+  function openLocationMapModal(opts = {}) {
+    if (typeof L === 'undefined') {
+      showToast('地圖引擎載入中，請稍候再試');
+      return;
+    }
+    ensureMapModalDom();
+    const modal = document.getElementById('tripLocMapModal');
+    modal.classList.remove('hidden');
+
+    mapCtx.mode = opts.mode || 'trip';
+    mapCtx.trip = opts.trip || null;
+    mapCtx.audioPath = opts.audioPath || '';
+    mapCtx.lat = opts.lat ?? null;
+    mapCtx.lng = opts.lng ?? null;
+    mapCtx.radiusM = opts.radiusM || 80;
+    mapCtx.scope = opts.scope || 'route';
+    mapCtx.locationName = opts.locationName || '';
+
+    document.getElementById('locMapModalTitle').textContent = mapCtx.trip
+      ? `走線地圖：${mapCtx.trip.name}（共 ${mapCtx.trip.stops.length} 站）`
+      : '地圖揀選地點廣播座標';
+    document.getElementById('locMapNameInp').value = mapCtx.locationName;
+    document.getElementById('locMapRadInp').value = String(mapCtx.radiusM);
+    document.getElementById('locMapCoordBadge').textContent = (mapCtx.lat != null && mapCtx.lng != null)
+      ? `${Number(mapCtx.lat).toFixed(5)}, ${Number(mapCtx.lng).toFixed(5)}`
+      : '請點擊地圖選位';
+
+    const isTripMode = mapCtx.mode === 'trip';
+    document.getElementById('locMapScopeBox').classList.toggle('hidden', !isTripMode);
+    document.getElementById('locMapAudioBox').classList.toggle('hidden', !isTripMode);
+    if (isTripMode) {
+      const rBtn = modal.querySelector('[data-map-scope="route"]');
+      if (rBtn && mapCtx.trip?.routeId) rBtn.textContent = `只限 ${mapCtx.trip.routeId}`;
+      document.getElementById('locMapChosenAudio').textContent = mapCtx.audioPath ? mapCtx.audioPath.split('/').pop() : '未選擇';
+      modal._syncScopeBtns();
+      modal._renderMapAudioList();
+    }
+
+    setTimeout(() => {
+      if (!mapInstance) {
+        mapInstance = L.map('tripLocMapCanvas').setView([22.3027, 114.1772], 12);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap'
+        }).addTo(mapInstance);
+        routeLayerGroup = L.layerGroup().addTo(mapInstance);
+        existingLocGroup = L.layerGroup().addTo(mapInstance);
+        mapInstance.on('click', (e) => placeActivePin(e.latlng.lat, e.latlng.lng));
+      } else {
+        mapInstance.invalidateSize();
+      }
+
+      routeLayerGroup.clearLayers();
+      existingLocGroup.clearLayers();
+      if (activePin) { mapInstance.removeLayer(activePin); activePin = null; }
+      if (activeCircle) { mapInstance.removeLayer(activeCircle); activeCircle = null; }
+
+      // 繪製路線班次走線與編號車站
+      const latlngs = [];
+      if (mapCtx.trip && Array.isArray(mapCtx.trip.stops)) {
+        mapCtx.trip.stops.forEach((s, idx) => {
+          const st = stopById.get(s.stopId) || s.apiStopMeta;
+          if (st && st.lat != null && st.lng != null && Number.isFinite(Number(st.lat)) && Number.isFinite(Number(st.lng))) {
+            const pt = [Number(st.lat), Number(st.lng)];
+            latlngs.push(pt);
+            const icon = L.divIcon({
+              className: '',
+              html: `<div style="width:22px;height:22px;border-radius:999px;background:#0052CC;color:#fff;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35)">${idx + 1}</div>`,
+              iconSize: [22, 22],
+              iconAnchor: [11, 11]
+            });
+            L.marker(pt, { icon }).bindPopup(`<b>${idx + 1}. ${esc(formatStopFullTc(st))}</b><br/>#${esc(st.numId || st.stopId)}`).addTo(routeLayerGroup);
+          }
+        });
+        if (latlngs.length >= 2) {
+          L.polyline(latlngs, { color: '#0052CC', weight: 5, opacity: 0.85 }).addTo(routeLayerGroup);
+        }
+      }
+
+      // 繪製現有地點廣播（橙色圓圈）
+      for (const sp of Object.values(studioDb.specialBroadcasts || {})) {
+        if (!sp || sp.kind !== 'location' || studioDb.ignored?.[sp.audioPath]) continue;
+        if (sp.lat == null || sp.lng == null) continue;
+        if (mapCtx.trip?.routeId) {
+          const mode = getLocRouteMode(sp);
+          if (mode === 'specific' && !(sp.routes || []).includes(mapCtx.trip.routeId)) continue;
+          if (mode === 'exclude' && (sp.excludeRoutes || []).includes(mapCtx.trip.routeId)) continue;
+        }
+        L.circle([Number(sp.lat), Number(sp.lng)], {
+          radius: sp.radiusM || 80,
+          color: '#D97706',
+          fillColor: '#F59E0B',
+          fillOpacity: 0.2,
+          dashArray: '4 4',
+          weight: 2
+        }).bindTooltip(`📢 ${sp.locationName || sp.audioPath.split('/').pop()} (${sp.radiusM || 80}m)`).addTo(existingLocGroup);
+      }
+
+      if (mapCtx.lat != null && mapCtx.lng != null) {
+        placeActivePin(Number(mapCtx.lat), Number(mapCtx.lng));
+        mapInstance.setView([Number(mapCtx.lat), Number(mapCtx.lng)], 16);
+      } else if (latlngs.length >= 2) {
+        mapInstance.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30] });
+      } else if (latlngs.length === 1) {
+        mapInstance.setView(latlngs[0], 15);
+      } else {
+        mapInstance.setView([22.3027, 114.1772], 12);
+      }
+    }, 60);
+  }
+
+  // Hook 1: 升級「特別廣播 → 指定地點」支援「全線 / 只適用指定路線 / 排除指定路線」＋「開地圖揀位」
+  if (typeof window.renderSpecialInspector === 'function' && !window.renderSpecialInspector._locScopePatched) {
+    const origSpec = window.renderSpecialInspector;
+    window.renderSpecialInspector = function (...args) {
+      const ret = origSpec.apply(this, args);
+      try {
+        if (!selectedSpecialPath) return ret;
+        const sp = ensureSpecialBroadcast(selectedSpecialPath);
+        if (sp.kind !== 'location') return ret;
+
+        const body = document.getElementById('inspectorBody');
+        const exSearch = document.getElementById('spExRouteSearch');
+        if (!body || !exSearch) return ret;
+
+        const commitSp = (rerender = true) => {
+          sp.updatedAt = new Date().toISOString();
+          sp.updatedBy = getMyName();
+          syncAtomicRecord('specialBroadcasts', selectedSpecialPath, sp);
+          renderMainList();
+          if (rerender) renderSpecialInspector();
+        };
+
+        // 1A. 在座標輸入框上方加入「喺地圖上揀選地點」按鈕
+        const pasteInp = document.getElementById('spCoordPaste');
+        if (pasteInp && !document.getElementById('btnOpenMapFromSpecial')) {
+          const mapBtn = document.createElement('button');
+          mapBtn.id = 'btnOpenMapFromSpecial';
+          mapBtn.type = 'button';
+          mapBtn.className = 'w-full min-h-[40px] px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-300 text-[#0052CC] text-xs font-black flex items-center justify-center gap-1.5';
+          mapBtn.textContent = '🗺️ 開啟地圖揀選／預覽觸發地點與半徑';
+          mapBtn.onclick = () => {
+            let refTrip = null;
+            if (getLocRouteMode(sp) === 'specific' && sp.routes.length) {
+              refTrip = getAllTripEntries().find(t => t.routeId === sp.routes[0] && t.stops.length > 0) || null;
+            }
+            openLocationMapModal({
+              mode: 'special',
+              trip: refTrip,
+              audioPath: selectedSpecialPath,
+              lat: sp.lat,
+              lng: sp.lng,
+              radiusM: sp.radiusM || 80,
+              locationName: sp.locationName || ''
+            });
+          };
+          pasteInp.parentElement.insertBefore(mapBtn, pasteInp);
+        }
+
+        // 1B. 將「不適用路線」區塊升級為三模式選擇（全線 / 只適用指定路線 / 排除指定路線）
+        const routeBlock = exSearch.parentElement;
+        const rMode = getLocRouteMode(sp);
+        const listArr = rMode === 'specific' ? sp.routes : sp.excludeRoutes;
+
+        routeBlock.innerHTML = `
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-xs font-black text-slate-800">適用路線範圍</span>
+            <div class="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              <button type="button" data-loc-rmode="all" class="px-2.5 py-1.5 rounded-lg ${rMode === 'all' ? 'bg-[#0B1622] text-white' : 'text-slate-600'}">全線適用</button>
+              <button type="button" data-loc-rmode="specific" class="px-2.5 py-1.5 rounded-lg ${rMode === 'specific' ? 'bg-[#0052CC] text-white' : 'text-slate-600'}">只適用指定</button>
+              <button type="button" data-loc-rmode="exclude" class="px-2.5 py-1.5 rounded-lg ${rMode === 'exclude' ? 'bg-[#D0302F] text-white' : 'text-slate-600'}">排除指定</button>
+            </div>
+          </div>
+          ${rMode === 'all' ? `
+            <div class="text-[11px] font-semibold text-emerald-700">所有路線經過此地點都會自動播放。</div>
+          ` : `
+            <div class="space-y-2">
+              ${listArr.length ? `
+                <div class="flex flex-wrap gap-1.5">
+                  ${listArr.map(r => `
+                    <span class="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs font-black ${rMode === 'specific' ? 'bg-blue-50 border-blue-200 text-[#0052CC]' : 'bg-red-50 border-red-200 text-[#D0302F]'}">
+                      ${rMode === 'specific' ? '只適用' : '不適用'} ${esc(r)}
+                      <button type="button" data-loc-rm-r="${esc(r)}" class="w-4 h-4 font-black">×</button>
+                    </span>
+                  `).join('')}
+                </div>
+              ` : `<div class="text-[11px] font-semibold text-slate-400">請於下方搜尋並點選路線編號</div>`}
+              <input id="locModeRouteSearch" type="text" placeholder="搜尋路線編號（如 102、A21、969）..." class="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold" />
+              <div id="locModeRoutePicker" class="max-h-36 overflow-y-auto flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200"></div>
+            </div>
+          `}
+          ${(sp.tripMode === 'specific' && sp.tripNames.length) ? `
+            <div class="pt-2 border-t border-slate-100 space-y-1.5">
+              <div class="text-[11px] font-black text-indigo-900">已限定特定班次：</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${sp.tripNames.map(tn => `
+                  <span class="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-bold">
+                    ${esc(tn)} <button type="button" data-loc-rm-trip="${esc(tn)}" class="w-4 h-4 font-black">×</button>
+                  </span>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+
+        routeBlock.querySelectorAll('[data-loc-rmode]').forEach(b => {
+          b.onclick = () => {
+            sp.routeMode = b.dataset.locRmode;
+            if (sp.routeMode === 'all') { sp.routes = []; sp.excludeRoutes = []; sp.tripMode = 'all'; sp.tripNames = []; }
+            if (sp.routeMode === 'specific') { sp.excludeRoutes = []; }
+            if (sp.routeMode === 'exclude') { sp.routes = []; sp.tripMode = 'all'; sp.tripNames = []; }
+            commitSp(true);
+          };
+        });
+        routeBlock.querySelectorAll('[data-loc-rm-r]').forEach(b => {
+          b.onclick = () => {
+            const r = b.dataset.locRmR;
+            if (rMode === 'specific') sp.routes = sp.routes.filter(x => x !== r);
+            else sp.excludeRoutes = sp.excludeRoutes.filter(x => x !== r);
+            commitSp(true);
+          };
+        });
+        routeBlock.querySelectorAll('[data-loc-rm-trip]').forEach(b => {
+          b.onclick = () => {
+            sp.tripNames = sp.tripNames.filter(x => x !== b.dataset.locRmTrip);
+            if (!sp.tripNames.length) sp.tripMode = 'all';
+            commitSp(true);
+          };
+        });
+
+        const sInp = document.getElementById('locModeRouteSearch');
+        const pBox = document.getElementById('locModeRoutePicker');
+        if (sInp && pBox) {
+          const drawPicker = () => {
+            const q = sInp.value.trim().toLowerCase();
+            const hits = allRouteIds.filter(r => !q || r.toLowerCase().includes(q)).slice(0, 60);
+            pBox.innerHTML = hits.map(r => {
+              const on = listArr.includes(r);
+              const onCls = rMode === 'specific' ? 'bg-[#0052CC] text-white border-[#0052CC]' : 'bg-[#D0302F] text-white border-[#D0302F]';
+              return `<button type="button" data-loc-tog-r="${esc(r)}" class="px-2.5 py-1 rounded-lg text-xs font-black border ${on ? onCls : 'bg-white text-slate-700 border-slate-300'}">${esc(r)}</button>`;
+            }).join('') || `<span class="text-xs text-slate-400">找不到路線</span>`;
+
+            pBox.querySelectorAll('[data-loc-tog-r]').forEach(b => {
+              b.onclick = () => {
+                const r = b.dataset.locTogR;
+                const target = rMode === 'specific' ? sp.routes : sp.excludeRoutes;
+                const idx = target.indexOf(r);
+                if (idx >= 0) target.splice(idx, 1);
+                else target.push(r);
+                commitSp(true);
+              };
+            });
+          };
+          drawPicker();
+          sInp.oninput = drawPicker;
+        }
+      } catch (_) {}
+      return ret;
+    };
+    window.renderSpecialInspector._locScopePatched = true;
+  }
+
+  // Hook 2: 在「路線班次」檢視器加入「路線地點廣播卡片 + 開地圖加插地點廣播」
+  if (typeof window.renderTripInspector === 'function' && !window.renderTripInspector._locMapPatched) {
+    const origTrip = window.renderTripInspector;
+    window.renderTripInspector = function (...args) {
+      const ret = origTrip.apply(this, args);
+      try {
+        if (!selectedTripKey) return ret;
+        const trip = getAllTripEntries().find(t => t.tripKey === selectedTripKey);
+        const body = document.getElementById('inspectorBody');
+        const stopsHeading = document.getElementById('tripStopsHeading');
+        if (!trip || !body || !stopsHeading) return ret;
+
+        const stopsCard = stopsHeading.closest('.bg-white');
+        if (!stopsCard || document.getElementById('tripLocBroadcastCard')) return ret;
+
+        const matchedLocs = Object.values(studioDb.specialBroadcasts || {}).filter(sp => {
+          if (!sp || sp.kind !== 'location' || studioDb.ignored?.[sp.audioPath]) return false;
+          const mode = getLocRouteMode(sp);
+          if (sp.tripMode === 'specific' && Array.isArray(sp.tripNames) && sp.tripNames.length > 0) {
+            return sp.tripNames.includes(trip.name);
+          }
+          if (mode === 'specific') return (sp.routes || []).includes(trip.routeId);
+          return false;
+        });
+
+        const card = document.createElement('div');
+        card.id = 'tripLocBroadcastCard';
+        card.className = 'bg-white rounded-2xl border border-[#DCE3EC] p-4 space-y-3';
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-xs font-black text-slate-900">此路線／班次專屬地點廣播（${matchedLocs.length}）</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">喺走線地圖上點選任意位置加插 GPS 地點廣播</div>
+            </div>
+            <button id="btnOpenTripRouteMap" type="button" class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0052CC] hover:bg-[#0041A3] text-white text-xs font-black shrink-0">
+              🗺️ 開地圖加插地點廣播
+            </button>
+          </div>
+          ${matchedLocs.length ? `
+            <div class="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              ${matchedLocs.map(sp => `
+                <div class="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/70">
+                  <div class="min-w-0 flex-1">
+                    <div class="text-xs font-black text-slate-900 truncate">
+                      📍 ${esc(sp.locationName || '未命名地點')}
+                      <span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px]">${sp.radiusM || 80}m</span>
+                      ${sp.tripMode === 'specific' ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px]">限此班次</span>` : `<span class="ml-1 px-1.5 py-0.5 rounded bg-blue-100 text-[#0052CC] text-[10px]">限 ${esc(trip.routeId)}</span>`}
+                    </div>
+                    <div class="text-[11px] text-slate-500 truncate">${esc(sp.audioPath.split('/').pop())}</div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" data-play-trip-loc="${esc(sp.audioPath)}" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold">試聽</button>
+                    <button type="button" data-edit-trip-loc="${esc(sp.audioPath)}" class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0052CC] text-[11px] font-bold">編輯</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        `;
+
+        stopsCard.parentElement.insertBefore(card, stopsCard);
+
+        document.getElementById('btnOpenTripRouteMap').onclick = () => {
+          openLocationMapModal({ mode: 'trip', trip, scope: 'route' });
+        };
+        card.querySelectorAll('[data-play-trip-loc]').forEach(b => {
+          b.onclick = () => togglePlayAudio(b.dataset.playTripLoc);
+        });
+        card.querySelectorAll('[data-edit-trip-loc]').forEach(b => {
+          b.onclick = () => {
+            activeNav = 'special';
+            syncNavAndPillsUi();
+            selectSpecialForInspector(b.dataset.editTripLoc);
+          };
+        });
+      } catch (_) {}
+      return ret;
+    };
+    window.renderTripInspector._locMapPatched = true;
+  }
+})();
+// === LOCATION BROADCAST ROUTE SCOPE & MAP PICKER END ===
+</script>
 </body>
 </html>
 
