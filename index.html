@@ -6906,10 +6906,38 @@ boot();
 
     const newStops = rawStopIds.map((sid, idx) => {
       const rawId = String(sid).trim();
-      const numOnly = rawId.replace(/^0+/, '') || rawId;
-      const paddedId = rawId.padStart(6, '0');
-      const matchedSt = (typeof stopById !== 'undefined' && (stopById.get(rawId) || stopById.get(paddedId) || stopById.get(numOnly)))
-        || (typeof allStops !== 'undefined' && allStops.find(s => String(s.numId) === numOnly || String(s.stopId) === rawId || String(s.stopId) === paddedId));
+      const meta = stopList[rawId];
+      const mLat = Number(meta?.location?.lat);
+      const mLng = Number(meta?.location?.lng);
+      const mZhMain = String(meta?.name?.zh || '').split(/[,，(（]/)[0].trim();
+
+      let matchedSt = null;
+      if (typeof allStops !== 'undefined' && Number.isFinite(mLat) && Number.isFinite(mLng)) {
+        const cosLat = Math.cos(mLat * Math.PI / 180);
+        let bestNameDist = 120;
+        let bestAnyDist = 45;
+        let bestNameSt = null;
+        let bestAnySt = null;
+
+        for (const st of allStops) {
+          const sLat = Number(st.lat);
+          const sLng = Number(st.lng);
+          if (!Number.isFinite(sLat) || !Number.isFinite(sLng)) continue;
+          const dist = Math.hypot((sLat - mLat) * 111320, (sLng - mLng) * 111320 * cosLat);
+          if (dist > 120) continue;
+          const sZhMain = String(st.nameTc || '').split(/[,，(（]/)[0].trim();
+          const nameHit = mZhMain && sZhMain && (sZhMain === mZhMain || sZhMain.includes(mZhMain) || mZhMain.includes(sZhMain));
+          if (nameHit && dist < bestNameDist) {
+            bestNameDist = dist;
+            bestNameSt = st;
+          }
+          if (dist < bestAnyDist) {
+            bestAnyDist = dist;
+            bestAnySt = st;
+          }
+        }
+        matchedSt = bestNameSt || bestAnySt;
+      }
       const cleanId = matchedSt ? matchedSt.stopId : rawId;
       const rawFare = fares[idx];
       const fareNum = (rawFare != null && rawFare !== '' && Number.isFinite(Number(rawFare)))
@@ -7092,39 +7120,6 @@ boot();
       return;
     }
 
-    // 先自動修正本班次內因匯入而格式不符的 stopId（例如 001265 -> Studio 正式 stopId）
-    let fixedStopIdCount = 0;
-    const fixedStops = trip.stops.map(s => {
-      const rawId = String(s.stopId || '').trim();
-      if (typeof stopById !== 'undefined' && stopById.has(rawId)) return s;
-      const numOnly = rawId.replace(/^0+/, '') || rawId;
-      const paddedId = rawId.padStart(6, '0');
-      const matchedSt = (typeof stopById !== 'undefined' && (stopById.get(paddedId) || stopById.get(numOnly)))
-        || (typeof allStops !== 'undefined' && allStops.find(st => String(st.numId) === numOnly || String(st.stopId) === paddedId));
-      if (matchedSt && matchedSt.stopId !== rawId) {
-        fixedStopIdCount++;
-        const next = { ...s, stopId: matchedSt.stopId };
-        delete next.apiStopMeta;
-        return next;
-      }
-      return s;
-    });
-    if (fixedStopIdCount > 0) {
-      const existingTrip = (studioDb.customTrips && studioDb.customTrips[trip.tripKey]) || {};
-      const updatedTrip = {
-        ...existingTrip,
-        tripKey: trip.tripKey,
-        routeId: existingTrip.routeId || trip.routeId,
-        name: existingTrip.name || trip.name,
-        customStops: fixedStops,
-        updatedAt: new Date().toISOString(),
-        updatedBy: typeof getMyName === 'function' ? getMyName() : 'Studio'
-      };
-      studioDb.customTrips[trip.tripKey] = updatedTrip;
-      trip.stops = fixedStops;
-      if (typeof syncAtomicRecord === 'function') syncAtomicRecord('customTrips', trip.tripKey, updatedTrip);
-    }
-
     const coverageMap = typeof buildStopCoverageIndex === 'function' ? buildStopCoverageIndex() : new Map();
     const rUp = String(trip.routeId || '').trim().toUpperCase();
     const tName = String(trip.name || '').trim();
@@ -7155,7 +7150,7 @@ boot();
     }
 
     if (!targets.length) {
-      if (fixedStopIdCount > 0) { if (typeof renderMainList === 'function') renderMainList(); if (typeof renderTripInspector === 'function') renderTripInspector(); if (typeof showToast === 'function') showToast('已自動修正 ' + fixedStopIdCount + ' 個站號格式並重新配對音檔！'); } else if (typeof showToast === 'function') showToast('沿線沒有可補配的已有音檔規則（可能已全部覆蓋或尚未錄製）');
+      if (typeof showToast === 'function') showToast('沿線沒有可補配的已有音檔規則（可能已全部覆蓋或尚未錄製）');
       return;
     }
 
