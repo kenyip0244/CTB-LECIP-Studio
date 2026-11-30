@@ -6827,6 +6827,229 @@ boot();
 })();
 // === LOCATION BROADCAST ROUTE SCOPE & MAP PICKER END ===
 </script>
+<!-- === HKBUS ETA IMPORTER START === -->
+<script>
+(function initHkBusEtaImporter() {
+  if (window._hkBusEtaImporterInit) return;
+  window._hkBusEtaImporterInit = true;
+
+  const DB_URL = 'https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json';
+  let cachedDb = null;
+  let loadingPromise = null;
+
+  async function loadHkBusDb() {
+    if (cachedDb) return cachedDb;
+    if (!loadingPromise) {
+      loadingPromise = fetch(DB_URL).then(res => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then(json => {
+        cachedDb = json;
+        return json;
+      }).catch(err => {
+        loadingPromise = null;
+        throw err;
+      });
+    }
+    return loadingPromise;
+  }
+
+  function ensureModal() {
+    let modal = document.getElementById('hkBusEtaModal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'hkBusEtaModal';
+    modal.className = 'fixed inset-0 z-[9999] hidden items-center justify-center bg-slate-900/60 p-4';
+    modal.innerHTML = `
+      <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[82vh] flex flex-col overflow-hidden border border-slate-200">
+        <div class="px-4 py-3 bg-indigo-600 text-white flex items-center justify-between gap-2">
+          <div class="font-black text-sm">從 hk-bus-eta 匯入班次車站（已分班次）</div>
+          <button id="hkBusEtaCloseBtn" type="button" class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold">關閉</button>
+        </div>
+        <div class="p-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
+          <input id="hkBusEtaRouteInput" type="text" placeholder="輸入路線編號（如 SP11、1、796X）" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button id="hkBusEtaSearchBtn" type="button" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black">搜尋</button>
+        </div>
+        <div id="hkBusEtaStatus" class="px-4 py-2 text-[11px] font-bold text-slate-500 border-b border-slate-100"></div>
+        <div id="hkBusEtaList" class="flex-1 overflow-y-auto divide-y divide-slate-100 p-2"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.add('hidden');
+    });
+    document.getElementById('hkBusEtaCloseBtn').onclick = () => modal.classList.add('hidden');
+    return modal;
+  }
+
+  function applyImportedStopsToCurrentTrip(item, db) {
+    if (!selectedTripKey) return;
+    const allTrips = typeof getAllTripEntries === 'function' ? getAllTripEntries() : [];
+    const trip = allTrips.find(t => t.tripKey === selectedTripKey);
+    if (!trip) return;
+
+    const rawStopIds = item.stops?.ctb || item.stops?.nwfb || [];
+    const fares = Array.isArray(item.fares) ? item.fares : [];
+    const stopList = db.stopList || {};
+
+    const newStops = rawStopIds.map((sid, idx) => {
+      const cleanId = String(sid).trim();
+      const rawFare = fares[idx];
+      const fareNum = (rawFare != null && rawFare !== '' && Number.isFinite(Number(rawFare)))
+        ? Math.round(Number(rawFare) * 10) / 10
+        : null;
+      const rec = {
+        seq: idx + 1,
+        stopId: cleanId,
+        sectionFare: fareNum,
+        section: 1
+      };
+      if (typeof stopById === 'undefined' || !stopById.has(cleanId)) {
+        const meta = stopList[cleanId];
+        if (meta) {
+          rec.apiStopMeta = {
+            stopId: cleanId,
+            numId: cleanId.replace(/^0+/, '') || cleanId,
+            nameTc: meta.name?.zh || cleanId,
+            subTc: '',
+            nameEn: meta.name?.en || '',
+            nameSc: meta.name?.zh || '',
+            lat: meta.location?.lat ?? null,
+            lng: meta.location?.lng ?? null
+          };
+        }
+      }
+      return rec;
+    });
+
+    const finalStops = typeof recalcStopSections === 'function' ? recalcStopSections(newStops) : newStops;
+    const existing = (studioDb.customTrips && studioDb.customTrips[trip.tripKey]) || {};
+    const firstFare = finalStops.length && finalStops[0].sectionFare != null ? finalStops[0].sectionFare : (existing.fullFare ?? trip.fullFare ?? null);
+
+    const updatedRec = {
+      ...existing,
+      tripKey: trip.tripKey,
+      routeId: existing.routeId || trip.routeId,
+      name: existing.name || trip.name,
+      bound: existing.bound || trip.bound || item.bound?.ctb || 'O',
+      origTc: existing.origTc || item.orig?.zh || trip.origTc || '',
+      destTc: existing.destTc || item.dest?.zh || trip.destTc || '',
+      fullFare: firstFare,
+      customStops: finalStops,
+      isManual: existing.isManual ?? trip.isManual ?? false,
+      deleted: false,
+      updatedAt: new Date().toISOString(),
+      updatedBy: typeof getMyName === 'function' ? getMyName() : 'Studio'
+    };
+
+    studioDb.customTrips[trip.tripKey] = updatedRec;
+    if (typeof syncAtomicRecord === 'function') {
+      syncAtomicRecord('customTrips', trip.tripKey, updatedRec);
+    }
+    if (typeof renderMainList === 'function') renderMainList();
+    if (typeof renderTripInspector === 'function') renderTripInspector();
+    if (typeof showToast === 'function') {
+      showToast(`已從 hk-bus-eta 匯入 ${item.route}（往 ${item.dest?.zh || ''}）共 ${finalStops.length} 站並同步！`);
+    }
+  }
+
+  async function openHkBusModal(defaultRoute) {
+    const modal = ensureModal();
+    const inp = document.getElementById('hkBusEtaRouteInput');
+    const statusEl = document.getElementById('hkBusEtaStatus');
+    const listEl = document.getElementById('hkBusEtaList');
+    const searchBtn = document.getElementById('hkBusEtaSearchBtn');
+
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    inp.value = (defaultRoute || '').toUpperCase();
+
+    async function runSearch() {
+      const q = inp.value.trim().toUpperCase();
+      statusEl.textContent = '正在讀取 hk-bus-eta 資料庫（首次載入約需 1–3 秒）…';
+      listEl.innerHTML = '';
+      try {
+        const db = await loadHkBusDb();
+        const routes = Object.values(db.routeList || {}).filter(r => {
+          const cos = Array.isArray(r.co) ? r.co : [];
+          if (!cos.includes('ctb') && !cos.includes('nwfb')) return false;
+          if (!q) return false;
+          return String(r.route || '').toUpperCase() === q;
+        });
+
+        statusEl.textContent = q
+          ? `搵到 ${routes.length} 個城巴班次（路線 ${q}）`
+          : '請輸入路線編號後按搜尋';
+
+        if (!routes.length) {
+          listEl.innerHTML = '<div class="py-8 text-center text-xs font-bold text-slate-400">資料庫入面搵唔到呢條城巴路線。</div>';
+          return;
+        }
+
+        listEl.innerHTML = '';
+        routes.forEach(item => {
+          const stopsArr = item.stops?.ctb || item.stops?.nwfb || [];
+          const fullFare = Array.isArray(item.fares) && item.fares[0] ? `$${Number(item.fares[0]).toFixed(1)}` : '未設價';
+          const dirLabel = (item.bound?.ctb || item.bound?.nwfb) === 'I' ? '回程' : '去程';
+          const row = document.createElement('div');
+          row.className = 'p-3 flex items-center justify-between gap-3 hover:bg-indigo-50/60 rounded-xl';
+          row.innerHTML = `
+            <div class="min-w-0">
+              <div class="text-xs font-black text-slate-900 truncate">
+                ${item.route}・${item.orig?.zh || ''} → ${item.dest?.zh || ''}
+              </div>
+              <div class="text-[11px] font-bold text-slate-500 mt-0.5">
+                ${dirLabel}・班次類型 ${item.serviceType || '1'}・共 ${stopsArr.length} 站・全程 ${fullFare}
+              </div>
+            </div>
+            <button type="button" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shrink-0">套用</button>
+          `;
+          row.querySelector('button').onclick = () => {
+            applyImportedStopsToCurrentTrip(item, db);
+            modal.classList.add('hidden');
+          };
+          listEl.appendChild(row);
+        });
+      } catch (err) {
+        statusEl.textContent = '載入 hk-bus-eta 失敗：' + (err?.message || err);
+      }
+    }
+
+    searchBtn.onclick = runSearch;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') runSearch(); };
+    if (inp.value.trim()) runSearch();
+  }
+
+  function injectButton() {
+    const toolbox = document.getElementById('tripEditToolbox');
+    if (!toolbox || document.getElementById('btnImportHkBusEta')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'btnImportHkBusEta';
+    btn.type = 'button';
+    btn.className = 'w-full mt-2 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm';
+    btn.textContent = '🚌 從 hk-bus-eta 匯入正確班次車站（避開官方 API 錯站）';
+    btn.onclick = () => {
+      const allTrips = typeof getAllTripEntries === 'function' ? getAllTripEntries() : [];
+      const trip = allTrips.find(t => t.tripKey === selectedTripKey);
+      openHkBusModal(trip?.routeId || '');
+    };
+    toolbox.insertBefore(btn, toolbox.firstChild);
+  }
+
+  if (typeof renderTripInspector === 'function' && !renderTripInspector._hkBusPatched) {
+    const orig = renderTripInspector;
+    renderTripInspector = function (...args) {
+      const ret = orig.apply(this, args);
+      try { injectButton(); } catch (_) {}
+      return ret;
+    };
+    renderTripInspector._hkBusPatched = true;
+  }
+})();
+</script>
+<!-- === HKBUS ETA IMPORTER END === -->
 </body>
 </html>
 
