@@ -6833,23 +6833,34 @@ boot();
   if (window._hkBusEtaImporterInit) return;
   window._hkBusEtaImporterInit = true;
 
-  const DB_URL = 'https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json';
+  const DB_URLS = [
+    'https://cdn.jsdelivr.net/gh/hkbus/hk-bus-crawling@gh-pages/routeFareList.min.json',
+    'https://raw.githubusercontent.com/hkbus/hk-bus-crawling/gh-pages/routeFareList.min.json',
+    'https://data.hkbus.app/routeFareList.min.json',
+    'https://hkbus.github.io/hk-bus-crawling/routeFareList.min.json'
+  ];
   let cachedDb = null;
   let loadingPromise = null;
 
   async function loadHkBusDb() {
     if (cachedDb) return cachedDb;
     if (!loadingPromise) {
-      loadingPromise = fetch(DB_URL).then(res => {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      }).then(json => {
-        cachedDb = json;
-        return json;
-      }).catch(err => {
+      loadingPromise = (async () => {
+        let lastErr = null;
+        for (const url of DB_URLS) {
+          try {
+            const res = await fetch(url);
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const json = await res.json();
+            cachedDb = json;
+            return json;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
         loadingPromise = null;
-        throw err;
-      });
+        throw lastErr || new Error('全部鏡像均無法連線');
+      })();
     }
     return loadingPromise;
   }
