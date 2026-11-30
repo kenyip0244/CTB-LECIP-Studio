@@ -6894,7 +6894,50 @@ boot();
     return modal;
   }
 
-  function applyImportedStopsToCurrentTrip(item, db) {
+  async function fetchHkBusWaypoints(gtfsId, bound) {
+    if (!gtfsId) return null;
+    const b = String(bound || 'O').toUpperCase() === 'I' ? 'I' : 'O';
+    const file = `${encodeURIComponent(gtfsId)}-${b}.json`;
+    const urls = [
+      `https://cdn.jsdelivr.net/gh/hkbus/route-waypoints@gh-pages/${file}`,
+      `https://raw.githubusercontent.com/hkbus/route-waypoints/gh-pages/${file}`,
+      `https://hkbus.github.io/route-waypoints/${file}`
+    ];
+    for (const url of urls) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const geo = await res.json();
+        const pts = [];
+        const pushCoords = (coords) => {
+          if (!Array.isArray(coords)) return;
+          for (const c of coords) {
+            if (Array.isArray(c) && c.length >= 2 && Number.isFinite(Number(c[0])) && Number.isFinite(Number(c[1]))) {
+              // GeoJSON 為 [lng, lat]，轉成 Leaflet 用的 [lat, lng]
+              pts.push([Math.round(Number(c[1]) * 1e5) / 1e5, Math.round(Number(c[0]) * 1e5) / 1e5]);
+            }
+          }
+        };
+        const parseGeom = (g) => {
+          if (!g) return;
+          if (g.type === 'LineString') pushCoords(g.coordinates);
+          else if (g.type === 'MultiLineString' && Array.isArray(g.coordinates)) g.coordinates.forEach(pushCoords);
+          else if (g.type === 'GeometryCollection' && Array.isArray(g.geometries)) g.geometries.forEach(parseGeom);
+        };
+        if (geo.type === 'FeatureCollection' && Array.isArray(geo.features)) {
+          geo.features.forEach(f => parseGeom(f?.geometry));
+        } else if (geo.type === 'Feature') {
+          parseGeom(geo.geometry);
+        } else {
+          parseGeom(geo);
+        }
+        if (pts.length >= 2) return pts;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  async function applyImportedStopsToCurrentTrip(item, db) {
     if (!selectedTripKey) return;
     const allTrips = typeof getAllTripEntries === 'function' ? getAllTripEntries() : [];
     const trip = allTrips.find(t => t.tripKey === selectedTripKey);
@@ -6981,6 +7024,8 @@ boot();
       destTc: existing.destTc || item.dest?.zh || trip.destTc || '',
       fullFare: firstFare,
       customStops: finalStops,
+      gtfsId: item.gtfsId || existing.gtfsId || '',
+      routeWaypoints: (await fetchHkBusWaypoints(item.gtfsId, item.bound?.ctb || item.bound?.nwfb || trip.bound || 'O')) || existing.routeWaypoints || null,
       isManual: existing.isManual ?? trip.isManual ?? false,
       deleted: false,
       updatedAt: new Date().toISOString(),
@@ -6994,7 +7039,7 @@ boot();
     if (typeof renderMainList === 'function') renderMainList();
     if (typeof renderTripInspector === 'function') renderTripInspector();
     if (typeof showToast === 'function') {
-      showToast(`已從 hk-bus-eta 匯入 ${item.route}（往 ${item.dest?.zh || ''}）共 ${finalStops.length} 站並同步！`);
+      const wpCount = Array.isArray(updatedRec.routeWaypoints) ? updatedRec.routeWaypoints.length : 0; showToast(`已從 hk-bus-eta 匯入 ${item.route} 共 ${finalStops.length} 站${wpCount ? `（含 ${wpCount} 個真實走線點）` : "（暫無官方走線）"}並同步！`);
     }
   }
 
