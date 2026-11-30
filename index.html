@@ -7061,6 +7061,143 @@ boot();
 })();
 </script>
 <!-- === HKBUS ETA IMPORTER END === -->
+<!-- === TRIP BULK AUDIO BIND START === -->
+<script>
+(function initTripBulkAudioBind() {
+  if (window._tripBulkAudioBindInit) return;
+  window._tripBulkAudioBindInit = true;
+
+  function findRuleLocation(targetRule) {
+    if (typeof studioDb === 'undefined' || !studioDb || !targetRule) return null;
+    for (const [colName, colObj] of Object.entries(studioDb)) {
+      if (!colObj || typeof colObj !== 'object' || Array.isArray(colObj)) continue;
+      for (const [recKey, recVal] of Object.entries(colObj)) {
+        if (recVal === targetRule) return { colName, recKey };
+      }
+    }
+    return null;
+  }
+
+  async function runBulkBind(mode) {
+    if (!selectedTripKey) return;
+    const allTrips = typeof getAllTripEntries === 'function' ? getAllTripEntries() : [];
+    const trip = allTrips.find(t => t.tripKey === selectedTripKey);
+    if (!trip || !trip.stops || !trip.stops.length) {
+      if (typeof showToast === 'function') showToast('此班次沒有車站資料');
+      return;
+    }
+
+    const coverageMap = typeof buildStopCoverageIndex === 'function' ? buildStopCoverageIndex() : new Map();
+    const rUp = String(trip.routeId || '').trim().toUpperCase();
+    const tName = String(trip.name || '').trim();
+
+    // 找出本班次未配對、但系統內已有音檔規則的車站
+    const targets = [];
+    const seenRules = new Set();
+    for (const s of trip.stops) {
+      const matched = typeof getMatchingRulesForStopOnTrip === 'function'
+        ? getMatchingRulesForStopOnTrip(s.stopId, trip.routeId, trip.name, coverageMap)
+        : [];
+      if (matched.length > 0) continue;
+
+      const existingList = coverageMap.get(s.stopId) || [];
+      if (!existingList.length) continue;
+
+      // 取最新一條已有規則作為代表
+      const sorted = existingList.slice().sort((a, b) => {
+        const ta = Date.parse(a.rule?.updatedAt || '') || 0;
+        const tb = Date.parse(b.rule?.updatedAt || '') || 0;
+        return tb - ta;
+      });
+      const pickedRule = sorted[0]?.rule;
+      if (pickedRule && !seenRules.has(pickedRule)) {
+        seenRules.add(pickedRule);
+        targets.push(pickedRule);
+      }
+    }
+
+    if (!targets.length) {
+      if (typeof showToast === 'function') showToast('沿線沒有可補配的已有音檔規則（可能已全部覆蓋或尚未錄製）');
+      return;
+    }
+
+    if (mode === 'universal') {
+      const ok = confirm(`確定要將本班次沿線 ${targets.length} 條已有音檔規則改為「全線通用（全部路線及班次）」嗎？`);
+      if (!ok) return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const myName = typeof getMyName === 'function' ? getMyName() : 'Studio';
+    let updatedCount = 0;
+
+    for (const rule of targets) {
+      if (mode === 'universal') {
+        rule.routeMode = 'all';
+        rule.tripMode = 'all';
+      } else {
+        if (rule.routeMode === 'specific') {
+          const arr = Array.isArray(rule.routes) ? rule.routes.map(x => String(x).trim().toUpperCase()).filter(Boolean) : [];
+          if (rUp && !arr.includes(rUp)) arr.push(rUp);
+          rule.routes = arr;
+        }
+        if (rule.tripMode === 'specific') {
+          const arr = Array.isArray(rule.tripNames) ? rule.tripNames.map(x => String(x).trim()).filter(Boolean) : [];
+          if (tName && !arr.includes(tName)) arr.push(tName);
+          rule.tripNames = arr;
+        }
+      }
+      rule.updatedAt = nowIso;
+      rule.updatedBy = myName;
+
+      const loc = findRuleLocation(rule);
+      if (loc && typeof syncAtomicRecord === 'function') {
+        syncAtomicRecord(loc.colName, loc.recKey, rule);
+      }
+      updatedCount++;
+    }
+
+    if (typeof saveLocalDb === 'function') saveLocalDb();
+    if (typeof renderMainList === 'function') renderMainList();
+    if (typeof renderTripInspector === 'function') renderTripInspector();
+    if (typeof showToast === 'function') {
+      showToast(mode === 'universal'
+        ? `已將 ${updatedCount} 條沿線音檔規則改為全線通用並同步！`
+        : `已將 ${updatedCount} 條沿線音檔規則加入路線 ${rUp} 並同步！`);
+    }
+  }
+
+  function injectBulkBar() {
+    const listBox = document.getElementById('tripStopsListBox');
+    if (!listBox || !listBox.parentElement || document.getElementById('tripBulkAudioBindBar')) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'tripBulkAudioBindBar';
+    bar.className = 'px-3 py-2 bg-emerald-50/70 border-y border-emerald-200 flex flex-wrap items-center justify-between gap-2';
+    bar.innerHTML = `
+      <span class="text-[11px] font-bold text-emerald-900">快速補配沿線已有音檔：</span>
+      <div class="flex items-center gap-1.5">
+        <button id="btnBulkAddRouteAudio" type="button" class="px-2.5 py-1.5 rounded-lg bg-[#0B875B] hover:bg-emerald-700 text-white text-[11px] font-black shadow-sm">＋ 一鍵加入本路線</button>
+        <button id="btnBulkUniversalAudio" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-black shadow-sm">🌐 改為全線通用</button>
+      </div>
+    `;
+    listBox.parentElement.insertBefore(bar, listBox);
+
+    document.getElementById('btnBulkAddRouteAudio').onclick = () => runBulkBind('addRoute');
+    document.getElementById('btnBulkUniversalAudio').onclick = () => runBulkBind('universal');
+  }
+
+  if (typeof renderTripInspector === 'function' && !renderTripInspector._bulkAudioPatched) {
+    const orig = renderTripInspector;
+    renderTripInspector = function (...args) {
+      const ret = orig.apply(this, args);
+      try { injectBulkBar(); } catch (_) {}
+      return ret;
+    };
+    renderTripInspector._bulkAudioPatched = true;
+  }
+})();
+</script>
+<!-- === TRIP BULK AUDIO BIND END === -->
 </body>
 </html>
 
